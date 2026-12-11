@@ -24,7 +24,7 @@ pub use episode::{format_episode_detail, format_episodes};
 pub use library::{format_library_check, format_markets, format_saved_tracks};
 pub use pin::format_pins;
 pub use player::{format_devices, format_player_status, format_queue};
-pub use playlist::{format_playlist_detail, format_playlists};
+pub use playlist::{format_playlist_detail, format_playlist_export, format_playlists, render_m3u};
 pub use search::{format_search_results, format_spotify_search};
 pub use show::{format_show_detail, format_show_episodes, format_shows};
 pub use track::{

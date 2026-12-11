@@ -10,7 +10,9 @@
 //! Multiple endpoint wrapper files in `src/endpoints/` can share
 //! the same variant when they use different HTTP methods:
 //!
-//! - `Endpoint::PlaylistTracks` → GET (get_playlist_items), POST (add_items), DELETE (remove_items)
+//! - `Endpoint::PlaylistTracks` → POST (add_items), DELETE (remove_items), PUT (reorder)
+//! - `Endpoint::PlaylistItems` → GET (legacy `/tracks` page, pending migration)
+//! - `Endpoint::PlaylistItemsCurrent` → GET (current `/items` page)
 //! - `Endpoint::PlayerState` → GET (get_playback_state), PUT (transfer_playback)
 //! - `Endpoint::SavedTracksIds` → PUT (save_tracks), DELETE (remove_tracks)
 //!
@@ -52,6 +54,15 @@ pub enum Endpoint<'a> {
         id: &'a str,
     },
     PlaylistItems {
+        id: &'a str,
+        limit: u8,
+        offset: u32,
+    },
+    /// Playlist items page via the current `/items` endpoint.
+    ///
+    /// Kept separate from `PlaylistItems` until the remaining callers migrate
+    /// off the removed `/tracks` endpoint.
+    PlaylistItemsCurrent {
         id: &'a str,
         limit: u8,
         offset: u32,
@@ -282,6 +293,9 @@ impl<'a> Endpoint<'a> {
             Endpoint::PlaylistItems { id, limit, offset } => {
                 format!("/playlists/{}/tracks?limit={}&offset={}", id, limit, offset)
             }
+            Endpoint::PlaylistItemsCurrent { id, limit, offset } => {
+                format!("/playlists/{}/items?limit={}&offset={}", id, limit, offset)
+            }
             Endpoint::PlaylistFollowers { id } => format!("/playlists/{}/followers", id),
             Endpoint::PlaylistCoverImage { id } => format!("/playlists/{}/images", id),
             Endpoint::CurrentUserPlaylists { limit, offset } => {
@@ -492,6 +506,15 @@ mod tests {
             }
             .path(),
             "/playlists/abc123/tracks?limit=50&offset=0"
+        );
+        assert_eq!(
+            Endpoint::PlaylistItemsCurrent {
+                id: "abc123",
+                limit: 50,
+                offset: 0
+            }
+            .path(),
+            "/playlists/abc123/items?limit=50&offset=0"
         );
         assert_eq!(
             Endpoint::PlaylistFollowers { id: "abc123" }.path(),

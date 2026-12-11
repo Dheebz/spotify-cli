@@ -33,6 +33,27 @@ impl PayloadFormatter for PlaylistsFormatter {
     }
 }
 
+pub struct PlaylistExportFormatter;
+
+impl PayloadFormatter for PlaylistExportFormatter {
+    fn name(&self) -> &'static str {
+        "playlist_export"
+    }
+
+    fn supported_kinds(&self) -> &'static [PayloadKind] {
+        &[PayloadKind::PlaylistExport]
+    }
+
+    fn matches(&self, payload: &Value) -> bool {
+        payload.get("name").is_some()
+            && payload.get("tracks").map(|t| t.is_array()).unwrap_or(false)
+    }
+
+    fn format(&self, payload: &Value, _message: &str) {
+        formatters::format_playlist_export(payload);
+    }
+}
+
 pub struct SavedTracksFormatter;
 
 impl PayloadFormatter for SavedTracksFormatter {
@@ -301,8 +322,42 @@ mod tests {
     }
 
     #[test]
+    fn playlist_export_formatter_supports_kind() {
+        let formatter = PlaylistExportFormatter;
+        assert!(
+            formatter
+                .supported_kinds()
+                .contains(&PayloadKind::PlaylistExport)
+        );
+    }
+
+    #[test]
+    fn playlist_export_formatter_matches() {
+        let formatter = PlaylistExportFormatter;
+        assert!(formatter.matches(&json!({ "name": "P", "tracks": [] })));
+        assert!(!formatter.matches(&json!({ "name": "P", "tracks": {} })));
+        assert!(!formatter.matches(&json!({ "tracks": [] })));
+    }
+
+    #[test]
+    fn playlist_export_format_runs() {
+        let formatter = PlaylistExportFormatter;
+        let payload = json!({
+            "name": "P",
+            "tracks": [{
+                "name": "Song",
+                "artists": ["Artist"],
+                "duration_ms": 1000,
+                "uri": "spotify:track:x"
+            }]
+        });
+        formatter.format(&payload, "Export");
+    }
+
+    #[test]
     fn formatter_names() {
         assert_eq!(PlaylistsFormatter.name(), "playlists");
+        assert_eq!(PlaylistExportFormatter.name(), "playlist_export");
         assert_eq!(SavedTracksFormatter.name(), "saved_tracks");
         assert_eq!(TopTracksFormatter.name(), "top_tracks");
         assert_eq!(TopArtistsFormatter.name(), "top_artists");

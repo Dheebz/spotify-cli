@@ -4,6 +4,75 @@ use serde_json::Value;
 
 use crate::io::common::{extract_artist_names, format_number};
 
+/// Render a playlist export payload as an extended M3U playlist.
+///
+/// Expected payload shape:
+/// `{ "name": "...", "tracks": [{ "name": "...", "artists": ["..."], "duration_ms": 1234, "uri": "spotify:track:..." }] }`
+pub fn render_m3u(payload: &Value) -> String {
+    let mut output = String::from("#EXTM3U\n");
+
+    if let Some(name) = payload.get("name").and_then(Value::as_str) {
+        let name = sanitize_m3u_text(name);
+        if !name.is_empty() {
+            output.push_str(&format!("#PLAYLIST:{}\n", name));
+        }
+    }
+
+    let tracks = payload
+        .get("tracks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+
+    for track in tracks {
+        let Some(uri) = track.get("uri").and_then(Value::as_str) else {
+            continue;
+        };
+
+        let title = track
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown");
+        let artists = track
+            .get("artists")
+            .and_then(Value::as_array)
+            .map(|artists| {
+                artists
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let label = if artists.is_empty() {
+            sanitize_m3u_text(title)
+        } else {
+            sanitize_m3u_text(&format!("{} - {}", artists, title))
+        };
+
+        let duration_secs = track
+            .get("duration_ms")
+            .and_then(Value::as_u64)
+            .map_or(-1, |ms| (ms / 1000) as i64);
+
+        output.push_str(&format!("#EXTINF:{},{}\n", duration_secs, label));
+        output.push_str(uri);
+        output.push('\n');
+    }
+
+    output
+}
+
+/// Print a playlist export payload as an M3U playlist (no extra decoration).
+pub fn format_playlist_export(payload: &Value) {
+    print!("{}", render_m3u(payload));
+}
+
+/// Keep M3U directives on one line and trim surrounding whitespace.
+fn sanitize_m3u_text(value: &str) -> String {
+    value.replace(['\r', '\n'], " ").trim().to_string()
+}
+
 pub fn format_playlists(items: &[Value]) {
     println!("Your Playlists:");
     for (i, item) in items.iter().enumerate() {
@@ -176,5 +245,79 @@ mod tests {
             "tracks": { "total": 0, "items": [] }
         });
         format_playlist_detail(&payload);
+    }
+
+    #[test]
+    fn render_m3u_full_playlist() {
+        let payload = json!({
+            "name": "Road Trip",
+            "tracks": [
+                {
+                    "name": "Song One",
+                    "artists": ["Artist A", "Artist B"],
+                    "duration_ms": 215000,
+                    "uri": "spotify:track:abc"
+                },
+                {
+                    "name": "Song Two",
+                    "artists": ["Artist C"],
+                    "duration_ms": 61000,
+                    "uri": "spotify:track:def"
+                }
+            ]
+        });
+
+        assert_eq!(
+            render_m3u(&payload),
+            "#EXTM3U\n#PLAYLIST:Road Trip\n\
+             #EXTINF:215,Artist A, Artist B - Song One\nspotify:track:abc\n\
+             #EXTINF:61,Artist C - Song Two\nspotify:track:def\n"
+        );
+    }
+
+    #[test]
+    fn render_m3u_empty_playlist() {
+        let payload = json!({ "name": "Empty", "tracks": [] });
+        assert_eq!(render_m3u(&payload), "#EXTM3U\n#PLAYLIST:Empty\n");
+    }
+
+    #[test]
+    fn render_m3u_missing_duration_uses_minus_one() {
+        let payload = json!({
+            "name": "P",
+            "tracks": [{ "name": "Local", "artists": [], "uri": "spotify:local:a:b:c:1" }]
+        });
+        assert!(render_m3u(&payload).contains("#EXTINF:-1,Local\n"));
+    }
+
+    #[test]
+    fn render_m3u_skips_tracks_without_uri() {
+        let payload = json!({
+            "name": "P",
+            "tracks": [{ "name": "Gone", "artists": ["A"], "duration_ms": 1000 }]
+        });
+        assert_eq!(render_m3u(&payload), "#EXTM3U\n#PLAYLIST:P\n");
+    }
+
+    #[test]
+    fn render_m3u_sanitizes_newlines() {
+        let payload = json!({
+            "name": "Line\nBreak",
+            "tracks": [{
+                "name": "Na\nme",
+                "artists": ["Art\nist"],
+                "duration_ms": 1000,
+                "uri": "spotify:track:x"
+            }]
+        });
+        assert_eq!(
+            render_m3u(&payload),
+            "#EXTM3U\n#PLAYLIST:Line Break\n#EXTINF:1,Art ist - Na me\nspotify:track:x\n"
+        );
+    }
+
+    #[test]
+    fn render_m3u_without_name_or_tracks() {
+        assert_eq!(render_m3u(&json!({})), "#EXTM3U\n");
     }
 }

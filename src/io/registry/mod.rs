@@ -80,6 +80,7 @@ impl FormatterRegistry {
 
         // List formatters
         registry.register(Box::new(PlaylistsFormatter));
+        registry.register(Box::new(PlaylistExportFormatter));
         registry.register(Box::new(SavedTracksFormatter));
         registry.register(Box::new(SavedAlbumsFormatter)); // Must be before TopTracksFormatter
         registry.register(Box::new(SavedShowsFormatter));

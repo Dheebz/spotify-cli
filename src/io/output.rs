@@ -40,6 +40,7 @@ pub enum PayloadKind {
     AlbumList,
     ArtistList,
     PlaylistList,
+    PlaylistExport,
     ShowList,
     EpisodeList,
     AudiobookList,
