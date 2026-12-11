@@ -218,7 +218,6 @@ async fn playlist_export_all(output_dir: &str) -> Response {
 
         let mut exported: Vec<serde_json::Value> = Vec::new();
         let mut failed: Vec<serde_json::Value> = Vec::new();
-        let mut used_names: HashSet<String> = HashSet::new();
         let mut offset = 0u32;
         let limit = 50u8;
 
@@ -243,8 +242,7 @@ async fn playlist_export_all(output_dir: &str) -> Response {
 
                             match fetch_playlist_export(&client, id, Some(name)).await {
                                 Ok(payload) => {
-                                    let file_name =
-                                        unique_export_filename(name, id, &mut used_names);
+                                    let file_name = export_filename(name, id);
                                     let path = dir.join(&file_name);
                                     let content = crate::io::formatters::render_m3u(&payload);
 
@@ -465,23 +463,16 @@ fn exported_track_count(payload: &serde_json::Value) -> u64 {
         .unwrap_or(0)
 }
 
-/// Build a filesystem-safe M3U filename, disambiguating duplicates with the playlist ID.
-fn unique_export_filename(name: &str, id: &str, used: &mut HashSet<String>) -> String {
+/// Build a filesystem-safe M3U filename, always suffixed with the playlist ID.
+///
+/// Including the ID guarantees distinct playlists map to distinct files, even
+/// when names differ only by case and the filesystem is case-insensitive.
+fn export_filename(name: &str, id: &str) -> String {
     let base = sanitize_filename(name);
-    let base = if base.is_empty() {
-        sanitize_filename(id)
-    } else {
-        base
-    };
-
-    let candidate = format!("{}.m3u", base);
-    if used.insert(candidate.clone()) {
-        return candidate;
+    if base.is_empty() {
+        return format!("{}.m3u", sanitize_filename(id));
     }
-
-    let candidate = format!("{} ({}).m3u", base, id);
-    used.insert(candidate.clone());
-    candidate
+    format!("{} ({}).m3u", base, id)
 }
 
 /// Keep only characters that are safe in filenames across common platforms.
@@ -1036,34 +1027,23 @@ mod tests {
     }
 
     #[test]
-    fn unique_export_filename_uses_name() {
-        let mut used = HashSet::new();
-        assert_eq!(
-            unique_export_filename("Road Trip", "abc", &mut used),
-            "Road Trip.m3u"
-        );
+    fn export_filename_includes_name_and_id() {
+        assert_eq!(export_filename("Road Trip", "abc"), "Road Trip (abc).m3u");
     }
 
     #[test]
-    fn unique_export_filename_disambiguates_duplicates() {
-        let mut used = HashSet::new();
-        assert_eq!(
-            unique_export_filename("Chill", "first", &mut used),
-            "Chill.m3u"
-        );
-        assert_eq!(
-            unique_export_filename("Chill", "second", &mut used),
-            "Chill (second).m3u"
-        );
+    fn export_filename_distinguishes_case_variant_names() {
+        // On a case-insensitive filesystem these must still be different files.
+        let first = export_filename("Chill", "first");
+        let second = export_filename("chill", "second");
+        assert_eq!(first, "Chill (first).m3u");
+        assert_eq!(second, "chill (second).m3u");
+        assert_ne!(first.to_lowercase(), second.to_lowercase());
     }
 
     #[test]
-    fn unique_export_filename_falls_back_to_id() {
-        let mut used = HashSet::new();
-        assert_eq!(
-            unique_export_filename("..", "abc123", &mut used),
-            "abc123.m3u"
-        );
+    fn export_filename_falls_back_to_id() {
+        assert_eq!(export_filename("..", "abc123"), "abc123.m3u");
     }
 
     #[test]
