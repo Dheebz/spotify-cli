@@ -15,6 +15,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify release version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          package = tomllib.loads(Path("Cargo.toml").read_text())["package"]
+          lock = tomllib.loads(Path("Cargo.lock").read_text())
+          locked = next(p for p in lock["package"] if p["name"] == package["name"] and "source" not in p)
+          tag = os.environ["RELEASE_TAG"]
+          if tag != f"v{package['version']}" or locked["version"] != package["version"]:
+              raise SystemExit(
+                  f"Release version mismatch: tag={tag}, Cargo.toml={package['version']}, Cargo.lock={locked['version']}"
+              )
+          print(f"Release versions match: {tag}")
+          PY
       - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt,clippy
