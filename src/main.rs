@@ -105,6 +105,20 @@ async fn main() {
         Command::Playlist { command } => match command {
             PlaylistCommand::List { limit, offset } => commands::playlist_list(limit, offset).await,
             PlaylistCommand::Get { playlist } => commands::playlist_get(&playlist).await,
+            PlaylistCommand::Export {
+                playlist,
+                all,
+                output,
+                output_dir,
+            } => {
+                commands::playlist_export(
+                    playlist.as_deref(),
+                    all,
+                    output.as_deref(),
+                    output_dir.as_deref(),
+                )
+                .await
+            }
             PlaylistCommand::Create {
                 name,
                 description,

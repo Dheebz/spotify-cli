@@ -178,7 +178,8 @@ fn playlist_help_shows_subcommands() {
         .stdout(predicate::str::contains("get"))
         .stdout(predicate::str::contains("create"))
         .stdout(predicate::str::contains("add"))
-        .stdout(predicate::str::contains("remove"));
+        .stdout(predicate::str::contains("remove"))
+        .stdout(predicate::str::contains("export"));
 }
 
 #[test]
@@ -189,6 +190,17 @@ fn playlist_list_help_shows_pagination() {
         .success()
         .stdout(predicate::str::contains("--limit"))
         .stdout(predicate::str::contains("--offset"));
+}
+
+#[test]
+fn playlist_export_help_shows_output() {
+    spotify_cli()
+        .args(["playlist", "export", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--output"))
+        .stdout(predicate::str::contains("--output-dir"))
+        .stdout(predicate::str::contains("--all"));
 }
 
 // ============================================================================

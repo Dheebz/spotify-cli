@@ -4,9 +4,10 @@ use crate::endpoints::playlists::{
     get_users_playlists, remove_items_from_playlist, unfollow_playlist, update_playlist_items,
 };
 use crate::endpoints::user::get_current_user;
-use crate::io::output::{ErrorKind, Response};
+use crate::io::output::{ErrorKind, PayloadKind, Response};
 use crate::storage::pins::{PinStore, ResourceType};
 use std::collections::HashSet;
+use std::path::Path;
 
 use super::{extract_id, now_playing, with_client};
 
@@ -127,6 +128,371 @@ pub async fn playlist_get(playlist: &str) -> Response {
         }
     })
     .await
+}
+
+/// Export a playlist as an extended M3U playlist.
+///
+/// With `all`, exports every playlist in the user's library to `output_dir`.
+pub async fn playlist_export(
+    playlist: Option<&str>,
+    all: bool,
+    output: Option<&str>,
+    output_dir: Option<&str>,
+) -> Response {
+    if all {
+        let Some(output_dir) = output_dir else {
+            return Response::err(
+                400,
+                "--output-dir is required when exporting all playlists",
+                ErrorKind::Validation,
+            );
+        };
+        return playlist_export_all(output_dir).await;
+    }
+
+    if output_dir.is_some() {
+        return Response::err(
+            400,
+            "--output-dir can only be used with --all",
+            ErrorKind::Validation,
+        );
+    }
+
+    let Some(playlist) = playlist else {
+        return Response::err(
+            400,
+            "Provide a playlist or use --all",
+            ErrorKind::Validation,
+        );
+    };
+
+    playlist_export_one(playlist, output).await
+}
+
+/// Export a single playlist to stdout or a file.
+async fn playlist_export_one(playlist: &str, output: Option<&str>) -> Response {
+    let playlist_input = playlist.to_string();
+    let output_path = output.map(str::to_string);
+
+    with_client(|client| async move {
+        let playlist_id = match resolve_playlist_id_async(&client, &playlist_input).await {
+            Ok(id) => id,
+            Err(e) => return e,
+        };
+
+        let payload = match fetch_playlist_export(&client, &playlist_id, None).await {
+            Ok(payload) => payload,
+            Err(e) => return e,
+        };
+
+        let track_count = exported_track_count(&payload);
+
+        if let Some(path) = output_path {
+            return write_export_file(Path::new(&path), &payload, track_count);
+        }
+
+        Response::success_typed(
+            200,
+            "Exported playlist",
+            PayloadKind::PlaylistExport,
+            payload,
+        )
+    })
+    .await
+}
+
+/// Export every playlist in the user's library to a directory.
+async fn playlist_export_all(output_dir: &str) -> Response {
+    let output_dir = output_dir.to_string();
+
+    with_client(|client| async move {
+        let dir = Path::new(&output_dir);
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            return Response::err_with_details(
+                500,
+                format!("Failed to create '{}'", dir.display()),
+                ErrorKind::Storage,
+                e.to_string(),
+            );
+        }
+
+        let mut exported: Vec<serde_json::Value> = Vec::new();
+        let mut failed: Vec<serde_json::Value> = Vec::new();
+        let mut offset = 0u32;
+        let limit = 50u8;
+
+        loop {
+            match get_current_user_playlists::get_current_user_playlists(
+                &client,
+                Some(limit),
+                Some(offset),
+            )
+            .await
+            {
+                Ok(Some(page)) => match page.get("items").and_then(|i| i.as_array()) {
+                    Some(items) if !items.is_empty() => {
+                        for item in items {
+                            let Some(id) = item.get("id").and_then(|i| i.as_str()) else {
+                                continue;
+                            };
+                            let name = item
+                                .get("name")
+                                .and_then(|n| n.as_str())
+                                .unwrap_or("Playlist");
+
+                            match fetch_playlist_export(&client, id, Some(name)).await {
+                                Ok(payload) => {
+                                    let file_name = export_filename(name, id);
+                                    let path = dir.join(&file_name);
+                                    let content = crate::io::formatters::render_m3u(&payload);
+
+                                    match std::fs::write(&path, content) {
+                                        Ok(()) => exported.push(serde_json::json!({
+                                            "id": id,
+                                            "name": name,
+                                            "path": path.display().to_string(),
+                                            "track_count": exported_track_count(&payload),
+                                        })),
+                                        Err(e) => failed.push(serde_json::json!({
+                                            "id": id,
+                                            "name": name,
+                                            "error": e.to_string(),
+                                        })),
+                                    }
+                                }
+                                Err(e) => failed.push(serde_json::json!({
+                                    "id": id,
+                                    "name": name,
+                                    "error": e.message,
+                                })),
+                            }
+                        }
+
+                        let total = page.get("total").and_then(|t| t.as_u64()).unwrap_or(0);
+                        offset += limit as u32;
+                        if offset >= total as u32 {
+                            break;
+                        }
+                    }
+                    _ => break,
+                },
+                Ok(None) => break,
+                Err(e) => return Response::from_http_error(&e, "Failed to list playlists"),
+            }
+        }
+
+        let succeeded = exported.len();
+        let failed_count = failed.len();
+        let total = succeeded + failed_count;
+
+        if total > 0 && succeeded == 0 {
+            let details = failed
+                .iter()
+                .filter_map(|failure| {
+                    let name = failure.get("name")?.as_str()?;
+                    let error = failure.get("error")?.as_str()?;
+                    Some(format!("{}: {}", name, error))
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Response::err_with_details(
+                500,
+                format!("Failed to export {} playlist(s)", failed_count),
+                ErrorKind::Api,
+                details,
+            );
+        }
+
+        let message = if failed_count == 0 {
+            format!("Exported {} playlist(s) to {}", succeeded, dir.display())
+        } else {
+            format!(
+                "Exported {} of {} playlist(s) to {} ({} failed)",
+                succeeded,
+                total,
+                dir.display(),
+                failed_count
+            )
+        };
+
+        Response::success_with_payload(
+            200,
+            message,
+            serde_json::json!({
+                "output_dir": dir.display().to_string(),
+                "exported": exported,
+                "failed": failed,
+            }),
+        )
+    })
+    .await
+}
+
+/// Fetch a playlist's name (unless known) and tracks, building an export payload.
+async fn fetch_playlist_export(
+    client: &crate::http::api::SpotifyApi,
+    playlist_id: &str,
+    playlist_name: Option<&str>,
+) -> Result<serde_json::Value, Response> {
+    let playlist_name = match playlist_name {
+        Some(name) => name.to_string(),
+        None => match get_playlist::get_playlist(client, playlist_id).await {
+            Ok(Some(payload)) => payload
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("Playlist")
+                .to_string(),
+            Ok(None) => {
+                return Err(Response::err(
+                    404,
+                    "Playlist not found",
+                    ErrorKind::NotFound,
+                ));
+            }
+            Err(e) => return Err(Response::from_http_error(&e, "Failed to get playlist")),
+        },
+    };
+
+    // Fetch all tracks with pagination
+    let mut tracks: Vec<serde_json::Value> = Vec::new();
+    let mut offset = 0u32;
+    let limit = 50u8;
+
+    loop {
+        match get_playlist_items::get_playlist_items_current(
+            client,
+            playlist_id,
+            Some(limit),
+            Some(offset),
+        )
+        .await
+        {
+            Ok(Some(page)) => match page.get("items").and_then(|i| i.as_array()) {
+                Some(items) if !items.is_empty() => {
+                    for item in items {
+                        let Some(track) = playlist_item_track(item) else {
+                            continue;
+                        };
+                        let Some(uri) = track.get("uri").and_then(|u| u.as_str()) else {
+                            continue;
+                        };
+                        let artists: Vec<&str> = track
+                            .get("artists")
+                            .and_then(|a| a.as_array())
+                            .map(|artists| {
+                                artists
+                                    .iter()
+                                    .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+
+                        tracks.push(serde_json::json!({
+                            "name": track
+                                .get("name")
+                                .and_then(|n| n.as_str())
+                                .unwrap_or("Unknown"),
+                            "artists": artists,
+                            "duration_ms": track
+                                .get("duration_ms")
+                                .and_then(|d| d.as_u64()),
+                            "uri": uri,
+                        }));
+                    }
+
+                    let total = page.get("total").and_then(|t| t.as_u64()).unwrap_or(0);
+                    offset += limit as u32;
+                    if offset >= total as u32 {
+                        break;
+                    }
+                }
+                _ => break,
+            },
+            Ok(None) => break,
+            Err(e) => {
+                return Err(Response::from_http_error(
+                    &e,
+                    "Failed to fetch playlist tracks",
+                ));
+            }
+        }
+    }
+
+    let track_count = tracks.len();
+    Ok(serde_json::json!({
+        "name": playlist_name,
+        "track_count": track_count,
+        "tracks": tracks,
+    }))
+}
+
+/// Find the track or episode object inside a playlist item.
+///
+/// Spotify renamed `track` to `item` in February 2026. Accept both so cached
+/// responses and older fixtures keep working.
+fn playlist_item_track(item: &serde_json::Value) -> Option<&serde_json::Value> {
+    item.get("item")
+        .filter(|value| !value.is_null())
+        .or_else(|| item.get("track").filter(|value| !value.is_null()))
+}
+
+/// Write an export payload as an M3U file.
+fn write_export_file(path: &Path, payload: &serde_json::Value, track_count: u64) -> Response {
+    let content = crate::io::formatters::render_m3u(payload);
+    if let Err(e) = std::fs::write(path, content) {
+        return Response::err_with_details(
+            500,
+            format!("Failed to write '{}'", path.display()),
+            ErrorKind::Storage,
+            e.to_string(),
+        );
+    }
+
+    Response::success_with_payload(
+        200,
+        format!("Exported {} track(s) to {}", track_count, path.display()),
+        serde_json::json!({ "path": path.display().to_string(), "track_count": track_count }),
+    )
+}
+
+/// Track count from an export payload.
+fn exported_track_count(payload: &serde_json::Value) -> u64 {
+    payload
+        .get("track_count")
+        .and_then(|count| count.as_u64())
+        .unwrap_or(0)
+}
+
+/// Build a filesystem-safe M3U filename, always suffixed with the playlist ID.
+///
+/// Including the ID guarantees distinct playlists map to distinct files, even
+/// when names differ only by case and the filesystem is case-insensitive.
+fn export_filename(name: &str, id: &str) -> String {
+    let base = sanitize_filename(name);
+    if base.is_empty() {
+        return format!("{}.m3u", sanitize_filename(id));
+    }
+    format!("{} ({}).m3u", base, id)
+}
+
+/// Keep only characters that are safe in filenames across common platforms.
+fn sanitize_filename(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .trim_matches('.')
+        .chars()
+        .take(100)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 pub async fn playlist_create(name: &str, description: Option<&str>, public: bool) -> Response {
@@ -639,4 +1005,102 @@ pub async fn playlist_deduplicate(playlist: &str, dry_run: bool) -> Response {
         )
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_filename_replaces_unsafe_characters() {
+        assert_eq!(sanitize_filename("AC/DC: Live?"), "AC_DC_ Live_");
+    }
+
+    #[test]
+    fn sanitize_filename_trims_dots_and_spaces() {
+        assert_eq!(sanitize_filename("  .hidden.  "), "hidden");
+    }
+
+    #[test]
+    fn sanitize_filename_limits_length() {
+        assert_eq!(sanitize_filename(&"a".repeat(150)).len(), 100);
+    }
+
+    #[test]
+    fn export_filename_includes_name_and_id() {
+        assert_eq!(export_filename("Road Trip", "abc"), "Road Trip (abc).m3u");
+    }
+
+    #[test]
+    fn export_filename_distinguishes_case_variant_names() {
+        // On a case-insensitive filesystem these must still be different files.
+        let first = export_filename("Chill", "first");
+        let second = export_filename("chill", "second");
+        assert_eq!(first, "Chill (first).m3u");
+        assert_eq!(second, "chill (second).m3u");
+        assert_ne!(first.to_lowercase(), second.to_lowercase());
+    }
+
+    #[test]
+    fn export_filename_falls_back_to_id() {
+        assert_eq!(export_filename("..", "abc123"), "abc123.m3u");
+    }
+
+    #[test]
+    fn playlist_item_track_reads_current_item_field() {
+        let item = serde_json::json!({
+            "item": { "uri": "spotify:track:new" }
+        });
+        assert_eq!(
+            playlist_item_track(&item)
+                .and_then(|track| track.get("uri"))
+                .and_then(|uri| uri.as_str()),
+            Some("spotify:track:new")
+        );
+    }
+
+    #[test]
+    fn playlist_item_track_falls_back_to_legacy_track_field() {
+        let item = serde_json::json!({
+            "track": { "uri": "spotify:track:old" }
+        });
+        assert_eq!(
+            playlist_item_track(&item)
+                .and_then(|track| track.get("uri"))
+                .and_then(|uri| uri.as_str()),
+            Some("spotify:track:old")
+        );
+    }
+
+    #[test]
+    fn playlist_item_track_ignores_null_item() {
+        let item = serde_json::json!({
+            "item": null,
+            "track": { "uri": "spotify:track:old" }
+        });
+        assert_eq!(
+            playlist_item_track(&item)
+                .and_then(|track| track.get("uri"))
+                .and_then(|uri| uri.as_str()),
+            Some("spotify:track:old")
+        );
+    }
+
+    #[tokio::test]
+    async fn export_all_requires_output_dir() {
+        let response = playlist_export(None, true, None, None).await;
+        assert_eq!(response.code, 400);
+    }
+
+    #[tokio::test]
+    async fn export_rejects_output_dir_without_all() {
+        let response = playlist_export(Some("abc"), false, None, Some("exports")).await;
+        assert_eq!(response.code, 400);
+    }
+
+    #[tokio::test]
+    async fn export_requires_playlist() {
+        let response = playlist_export(None, false, None, None).await;
+        assert_eq!(response.code, 400);
+    }
 }

@@ -427,6 +427,98 @@ mod tests {
     }
 
     #[test]
+    fn parse_playlist_export() {
+        let cli = Cli::try_parse_from([
+            "spotify-cli",
+            "playlist",
+            "export",
+            "my-playlist",
+            "-o",
+            "playlist.m3u",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Playlist {
+                command:
+                    PlaylistCommand::Export {
+                        playlist,
+                        all,
+                        output,
+                        output_dir,
+                    },
+            } => {
+                assert_eq!(playlist.as_deref(), Some("my-playlist"));
+                assert!(!all);
+                assert_eq!(output.as_deref(), Some("playlist.m3u"));
+                assert!(output_dir.is_none());
+            }
+            _ => panic!("Expected Playlist Export command"),
+        }
+    }
+
+    #[test]
+    fn parse_playlist_export_defaults_to_stdout() {
+        let cli =
+            Cli::try_parse_from(["spotify-cli", "playlist", "export", "my-playlist"]).unwrap();
+        match cli.command {
+            Command::Playlist {
+                command: PlaylistCommand::Export { output, .. },
+            } => assert!(output.is_none()),
+            _ => panic!("Expected Playlist Export command"),
+        }
+    }
+
+    #[test]
+    fn parse_playlist_export_all() {
+        let cli = Cli::try_parse_from([
+            "spotify-cli",
+            "playlist",
+            "export",
+            "--all",
+            "--output-dir",
+            "exports",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Playlist {
+                command:
+                    PlaylistCommand::Export {
+                        playlist,
+                        all,
+                        output_dir,
+                        ..
+                    },
+            } => {
+                assert!(playlist.is_none());
+                assert!(all);
+                assert_eq!(output_dir.as_deref(), Some("exports"));
+            }
+            _ => panic!("Expected Playlist Export command"),
+        }
+    }
+
+    #[test]
+    fn parse_playlist_export_all_requires_output_dir() {
+        assert!(Cli::try_parse_from(["spotify-cli", "playlist", "export", "--all"]).is_err());
+    }
+
+    #[test]
+    fn parse_playlist_export_all_conflicts_with_playlist() {
+        assert!(
+            Cli::try_parse_from([
+                "spotify-cli",
+                "playlist",
+                "export",
+                "my-playlist",
+                "--all",
+                "--output-dir",
+                "exports",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn parse_library_alias() {
         let cli = Cli::try_parse_from(["spotify-cli", "lib", "list"]).unwrap();
         match cli.command {

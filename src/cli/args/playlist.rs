@@ -21,6 +21,21 @@ pub enum PlaylistCommand {
         /// Playlist ID or URL
         playlist: String,
     },
+    /// Export a playlist as an M3U playlist
+    Export {
+        /// Playlist ID, URL, pin alias, or name
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        playlist: Option<String>,
+        /// Export every playlist in your library
+        #[arg(long)]
+        all: bool,
+        /// Write to a file instead of stdout
+        #[arg(long, short = 'o', conflicts_with = "output_dir")]
+        output: Option<String>,
+        /// Directory for one M3U file per playlist (required with --all)
+        #[arg(long, required_if_eq("all", "true"), conflicts_with = "output")]
+        output_dir: Option<String>,
+    },
     /// Create a new playlist
     Create {
         /// Playlist name

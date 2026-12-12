@@ -182,6 +182,8 @@ spotify-cli playlist list                       # Your playlists
 spotify-cli playlist create "Name"              # Create playlist
 spotify-cli playlist add <id> --now-playing     # Add current track
 spotify-cli playlist remove <id> spotify:track  # Remove tracks
+spotify-cli playlist export <id> -o mix.m3u     # Export as M3U playlist
+spotify-cli playlist export --all --output-dir exports  # Export all playlists
 ```
 
 ### Library
